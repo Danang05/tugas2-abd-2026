@@ -27,3 +27,5 @@ data/processed/
 # OS
 .DS_Store
 Thumbs.db
+data/mentah/
+data/*.parquet

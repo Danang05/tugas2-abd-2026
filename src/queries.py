@@ -1,155 +1,43 @@
-from typing import List, Optional
+"""Kueri DuckDB berparameter untuk dashboard cuaca."""
 import duckdb
 import polars as pl
 
-
-def _execute_to_polars(con: duckdb.DuckDBPyConnection, sql: str) -> pl.DataFrame:
-    """Helper konversi kueri SQL DuckDB ke Polars DataFrame yang kompatibel lintas versi DuckDB."""
-    try:
-        return con.sql(sql).pl()
-    except (AttributeError, Exception):
-        return pl.from_arrow(con.execute(sql).arrow())
+GRUP = ["tahun", "bulan", "jam", "negara", "stasiun", "latitude", "longitude", "kategori"]
 
 
-def query_ringkasan_wilayah(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Melakukan agregasi metrik data berdasarkan wilayah menggunakan DuckDB in-process.
-
-    Args:
-        con: Koneksi database DuckDB aktif.
-        table_name: Nama tabel atau path file Parquet.
-
-    Returns:
-        pl.DataFrame: DataFrame Polars berisi ringkasan agregasi per wilayah.
-    """
-    sql = f"""
-        SELECT
-            wilayah,
-            COUNT(*) AS total_transaksi,
-            ROUND(AVG(nilai_metrik), 2) AS rata_rata_metrik,
-            ROUND(MIN(nilai_metrik), 2) AS nilai_minimum,
-            ROUND(MAX(nilai_metrik), 2) AS nilai_maksimum,
-            ROUND(SUM(nilai_metrik), 2) AS total_metrik
-        FROM {table_name}
-        GROUP BY wilayah
-        ORDER BY total_transaksi DESC;
-    """
-    return _execute_to_polars(con, sql)
+def _df(hasil):
+    ubah = getattr(hasil, "to_arrow_table", None) or hasil.fetch_arrow_table
+    return pl.from_arrow(ubah())
 
 
-def query_agregasi_temporal(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    time_col: str = "tanggal",
-    interval: str = "1 DAY"
-) -> pl.DataFrame:
-    """Melakukan windowing agregasi waktu menggunakan DuckDB.
-
-    Args:
-        con: Koneksi DuckDB aktif.
-        table_name: Nama tabel atau file Parquet.
-        time_col: Nama kolom bertipe tanggal/waktu.
-        interval: Interval truncating waktu (misal '1 DAY', '1 MONTH').
-
-    Returns:
-        pl.DataFrame: Deret waktu hasil agregasi.
-    """
-    sql = f"""
-        SELECT
-            date_trunc('{interval.split()[-1].lower()}', {time_col}) AS periode_waktu,
-            COUNT(*) AS volume,
-            ROUND(AVG(nilai_metrik), 2) AS rata_nilai,
-            ROUND(SUM(nilai_metrik), 2) AS total_nilai
-        FROM {table_name}
-        GROUP BY 1
-        ORDER BY 1 ASC;
-    """
-    return _execute_to_polars(con, sql)
+def koneksi(sumber: str) -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect()
+    aman = sumber.replace("'", "''")
+    con.execute(f"CREATE VIEW cuaca AS SELECT * FROM read_parquet('{aman}')")
+    return con
 
 
-def query_distribusi_kategori(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Menghitung sebaran frekuensi dan kontribusi persentase per kategori data."""
-    sql = f"""
-        WITH hitung_total AS (
-            SELECT COUNT(*) AS grand_total FROM {table_name}
-        )
-        SELECT
-            t.kategori,
-            COUNT(*) AS jumlah_item,
-            ROUND(COUNT(*) * 100.0 / h.grand_total, 2) AS persentase_kontribusi,
-            ROUND(AVG(t.nilai_metrik), 2) AS rata_rata
-        FROM {table_name} t, hitung_total h
-        GROUP BY t.kategori, h.grand_total
-        ORDER BY jumlah_item DESC;
-    """
-    return _execute_to_polars(con, sql)
+def agregasi(con, grup: list[str], negara: list[str], tahun: tuple[int, int]):
+    """Ringkasan per kombinasi kolom di `grup` (hanya nama yang terdaftar di GRUP)."""
+    kolom = ", ".join(GRUP[GRUP.index(g)] for g in grup)
+    pilih = kolom + "," if kolom else ""
+    akhir = "GROUP BY ALL ORDER BY ALL" if kolom else ""
+    return _df(con.execute(f"""SELECT {pilih} CAST(sum(n) AS BIGINT) AS jumlah, sum(suhu_sum) / sum(n) AS suhu,
+        max(suhu_maks) AS suhu_maks, sum(lembap_sum) / sum(lembap_n) AS lembap, sum(angin_sum) / sum(angin_n) AS angin
+        FROM cuaca WHERE list_contains(?, negara) AND tahun BETWEEN ? AND ? {akhir}""", [negara, *tahun]))
 
 
-def query_top_n(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    group_col: str = "wilayah",
-    metric_col: str = "nilai_metrik",
-    n: int = 10
-) -> pl.DataFrame:
-    """Mengambil Top-N grup berdasarkan jumlah agregat tertentu."""
-    sql = f"""
-        SELECT
-            {group_col},
-            COUNT(*) AS total_frekuensi,
-            ROUND(SUM({metric_col}), 2) AS akumulasi_metrik
-        FROM {table_name}
-        GROUP BY {group_col}
-        ORDER BY akumulasi_metrik DESC
-        LIMIT {n};
-    """
-    return _execute_to_polars(con, sql)
+def daftar_negara(con) -> list[str]:
+    return [r[0] for r in con.execute("SELECT DISTINCT negara FROM cuaca ORDER BY 1").fetchall()]
 
 
-
-def hitung_moving_average_polars(
-    df: pl.DataFrame,
-    col_name: str = "rata_nilai",
-    window_size: int = 7
-) -> pl.DataFrame:
-    """Menghitung rata-rata bergerak (moving average) menggunakan Polars Expressions.
-
-    Args:
-        df: DataFrame input dengan kolom terurut.
-        col_name: Nama kolom numerik target.
-        window_size: Ukuran jendela geser (misal 7 hari).
-
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom baru berisi nilai moving average.
-    """
-    return df.with_columns(
-        pl.col(col_name)
-        .rolling_mean(window_size=window_size)
-        .round(2)
-        .alias(f"ma_{window_size}d")
-    )
-
-
-def deteksi_anomali_iqr_polars(
-    df: pl.DataFrame,
-    col_name: str = "nilai_metrik",
-    multiplier: float = 1.5
-) -> pl.DataFrame:
-    """Mendeteksi data pencilan (outlier) menggunakan metode Interquartile Range (IQR) di Polars.
-
-    Args:
-        df: DataFrame input.
-        col_name: Nama kolom numerik.
-        multiplier: Faktor pengali IQR (default 1.5).
-
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom boolean 'is_outlier'.
-    """
-    q1 = df[col_name].quantile(0.25)
-    q3 = df[col_name].quantile(0.75)
-    iqr = q3 - q1
-    lower_bound = q1 - (multiplier * iqr)
-    upper_bound = q3 + (multiplier * iqr)
-
-    return df.with_columns(
-        ((pl.col(col_name) < lower_bound) | (pl.col(col_name) > upper_bound)).alias("is_outlier")
-    )
+def evaluasi_model(con, tahun_uji: int = 2024):
+    """Klimatologi (rata-rata stasiun, bulan, jam) vs baseline rata-rata stasiun, diuji pada tahun_uji."""
+    return _df(con.execute("""WITH latih AS (SELECT * FROM cuaca WHERE tahun < ?),
+        k AS (SELECT negara, stasiun, bulan, jam, sum(suhu_sum) / sum(n) p FROM latih GROUP BY ALL),
+        d AS (SELECT negara, stasiun, sum(suhu_sum) / sum(n) p0 FROM latih GROUP BY ALL)
+        SELECT negara,
+            sqrt(sum(suhu_sq - 2 * p * suhu_sum + n * p * p) / sum(n)) AS rmse_model,
+            sqrt(sum(suhu_sq - 2 * p0 * suhu_sum + n * p0 * p0) / sum(n)) AS rmse_baseline
+        FROM cuaca JOIN k USING (negara, stasiun, bulan, jam) JOIN d USING (negara, stasiun)
+        WHERE tahun = ? GROUP BY negara ORDER BY rmse_model""", [tahun_uji, tahun_uji]))
