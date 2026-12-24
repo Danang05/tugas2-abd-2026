@@ -13,7 +13,7 @@ def _df(hasil):
 def koneksi(sumber: str) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     aman = sumber.replace("'", "''")
-    con.execute(f"CREATE VIEW cuaca AS SELECT * FROM read_parquet('{aman}')")
+    con.execute(f"CREATE TABLE cuaca AS SELECT * FROM read_parquet('{aman}')")
     return con
 
 
