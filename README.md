@@ -91,9 +91,9 @@ Kelompok 2 orang: salah satu anggota merangkap **Repo & Deploy Maintainer**.
 
 ## Tautan Produk Data
 
-- **Live Dashboard (Streamlit Community Cloud):** `https://[nama-app].streamlit.app`
-- **Dataset Olahan (HuggingFace Datasets):** `https://huggingface.co/datasets/[username_hf]/[nama_dataset]`
-- **Video Presentasi (3–4 Menit):** `https://youtu.be/[video_id]` atau Google Drive Link
+- **Live Dashboard (Streamlit Community Cloud):** `https://deteksiu-cuaca-16-negara.streamlit.app/`
+- **Dataset Olahan (HuggingFace Datasets):** `https://huggingface.co/datasets/ekadanang/cuaca-global`
+- **Video Presentasi (3–4 Menit):** `[https://youtu.be/NjKKtieU4oM]` 
 
 ---
 
